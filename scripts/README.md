@@ -13,11 +13,12 @@ started.
 mandatory before/after diff and confirmation. This repo covers the *read* side:
 pulling real performance data to inform what you'd put in that CSV.
 
-## `keyword_research.py` — keyword scoring, competitors, validation (no credentials)
+## `keyword_research.py` — keyword scoring, rank tracking, competitors, validation (no credentials)
 
-Runs entirely against Apple's public, unauthenticated iTunes Search API plus local
-logic — nothing here touches your App Store Connect account, so there's no API key
-to set up for this one.
+Runs entirely against Apple's public, unauthenticated iTunes Search/Lookup APIs plus
+local logic — nothing here touches your App Store Connect account, so there's no API
+key to set up for this one. Requests are cached locally (SQLite, 6h TTL, `--no-cache`
+to bypass) and retried with backoff on Apple's undocumented rate limiting.
 
 ```bash
 pip install requests
@@ -27,18 +28,44 @@ pip install requests
 # Apple performance data for any specific app)
 python3 keyword_research.py score "voice notes,note taking,transcription" --country us
 
-# Real apps currently ranking for a search term
+# Real apps currently ranking for a search term (now prints each app's numeric
+# ID too, so you can feed it straight into rank-track / share-of-voice below)
 python3 keyword_research.py competitors "note taking app" --country us --limit 10
+
+# Public listing for one app, resolved from either a numeric ID or an
+# apps.apple.com URL — name, developer, category, rating, price. Never the
+# Keywords field: Apple doesn't expose that for any app, through any channel.
+python3 keyword_research.py lookup "https://apps.apple.com/us/app/spotify/id324684580"
+
+# Your app's REAL, directly-measured position in Apple's public search results
+# for a keyword, right now — the same underlying mechanism every paid rank
+# tracker (AppTweak, Sensor Tower, Mobile Action, ...) uses. Snapshots are
+# stored in scripts/aso_data.db so repeated runs build real rank history.
+python3 keyword_research.py rank-track <your-app-id-or-url> "voice notes,transcription" --country us
+
+# Trend for a tracked app over however many times you've run rank-track
+python3 keyword_research.py rank-history <your-app-id-or-url> --term "voice notes"
+
+# You vs named competitors, across a keyword set, right now — a rank matrix
+# plus a linear position-weighted visibility score per app
+python3 keyword_research.py share-of-voice --apps "Us:<id>,Rival:<id>" --keywords "voice notes,transcription"
 
 # Character limits + cross-field word-stem duplication — pure local check,
 # no network call at all
 python3 keyword_research.py validate --title "..." --subtitle "..." --keywords "..."
 ```
 
-The scoring formula is an original implementation, not a port of any
-third-party tool's algorithm — see the script's docstring for the exact
-signals it uses (result count, top-10 average rating count, exact-title
-match ratio) and why.
+The scoring formula and the visibility score are original implementations, not
+a port of any third-party tool's algorithm — see the script's docstring for the
+exact signals each uses and why. `rank-track`/`rank-history`/`share-of-voice`
+are not estimates — they're a direct search-position measurement, with one
+caveat that applies equally to every commercial rank tracker: Apple
+personalizes live search results per signed-in user/device, so a single
+automated check can differ modestly from what one specific person sees.
+`rank-history` exists to average that out over repeated checks rather than
+trust any single snapshot.
+
+Offline unit tests (no network calls): `python3 -m unittest test_keyword_research -v`.
 
 ## Setup (for the two scripts below — App Store Connect access required)
 
@@ -102,8 +129,9 @@ for actual subscription/IAP activity.
 
 - Nothing here hardcodes an app name, bundle ID, or Apple ID — every identifier comes
   from env vars or `--app-id`.
-- `.gitignore` already excludes `scripts/*.p8` and `scripts/asc_reports/` — keep it
-  that way if you fork this.
+- `.gitignore` already excludes `scripts/*.p8`, `scripts/asc_reports/`, and
+  `scripts/*.db` (the local rank-history/cache database `keyword_research.py`
+  creates) — keep it that way if you fork this.
 - Needing access to Sales and Analytics reporting is a real Apple constraint, not
   a script limitation — there's no narrower key role that covers both report
   types these scripts pull.

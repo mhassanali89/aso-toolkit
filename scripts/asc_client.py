@@ -106,6 +106,16 @@ class Client:
             return True, r.json()
         return False, r.text
 
+    def delete(self, url):
+        """DELETE a resource (e.g. removing a locale's appInfoLocalization/
+        appStoreVersionLocalization entirely). Returns (ok, response_text_or_none)."""
+        if not url.startswith("http"):
+            url = f"{BASE_URL}{url}"
+        r = self.session.delete(url, headers=self._headers())
+        if r.status_code in (200, 204):
+            return True, None
+        return False, r.text
+
     def paginate(self, url, params=None):
         """Yield all `data` items across pages, following `links.next`."""
         next_url, next_params = url, params

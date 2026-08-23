@@ -1,11 +1,14 @@
 # Credentials — never commit
 scripts/*.p8
 *.p8
+scripts/.env
+.env
 
 # Pulled/output data
 scripts/asc_reports/
 scripts/*.json
 scripts/*.csv
+scripts/*.db
 
 # Python
 __pycache__/

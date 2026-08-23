@@ -36,14 +36,46 @@ import csv
 import gzip
 import io
 import os
+import sqlite3
 import sys
 from collections import Counter, defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 from asc_client import Client
 
 VENDOR = os.environ.get("ASC_VENDOR_NUMBER")
 APP_ID = os.environ.get("ASC_APP_ID")
+OUT_DIR = Path(__file__).parent / "asc_reports" / "sales"
+DB_PATH = Path(__file__).parent / "aso_data.db"
+
+
+def _db():
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS sales_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            app_id TEXT NOT NULL,
+            month TEXT NOT NULL,
+            total_units INTEGER NOT NULL,
+            pulled_at TEXT NOT NULL,
+            UNIQUE(app_id, month, pulled_at)
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS subscriber_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            app_id TEXT NOT NULL,
+            from_date TEXT NOT NULL,
+            to_date TEXT NOT NULL,
+            total_events INTEGER NOT NULL,
+            distinct_subscribers INTEGER NOT NULL,
+            refunds INTEGER NOT NULL,
+            pulled_at TEXT NOT NULL
+        )"""
+    )
+    conn.commit()
+    return conn
 
 
 def month_range(start_ym: str, end_ym: str):
@@ -84,6 +116,19 @@ def fetch_report(client, report_type, sub_type, freq, report_date, version=None)
     )
     if r.status_code == 404:
         return None  # no report for this date — normal for days with zero activity
+    if r.status_code == 403:
+        # A permission error means we genuinely don't know the value for this
+        # date — NOT that it's zero. Treating this the same as a 404 (no
+        # report) would silently record fabricated "0 downloads" into
+        # history, which is worse than not recording anything at all. Stop
+        # immediately rather than let that happen for every remaining date.
+        sys.exit(
+            f"\n403 FORBIDDEN on {report_date}: the API key's role does not have Sales and "
+            "Analytics reporting access (this needs the tier Apple calls \"Admin\" in the key "
+            "role picker — App Manager, Developer, Marketing, etc. all 403 here). Nothing was "
+            "recorded for this run. Generate a key with that access tier and retry — see "
+            "scripts/README.md."
+        )
     if r.status_code != 200:
         print(f"  warning: {report_date} -> {r.status_code} {r.text[:200]}", file=sys.stderr)
         return None
@@ -97,6 +142,7 @@ def cmd_downloads(args):
     monthly = {}
     type_units = Counter()
     country_units = Counter()
+    all_rows = []
 
     for m in month_range(args.from_, args.to):
         text = fetch_report(client, "SALES", "SUMMARY", "MONTHLY", m)
@@ -112,6 +158,7 @@ def cmd_downloads(args):
             total += units
             type_units[row.get("Product Type Identifier", "?")] += units
             country_units[row.get("Country Code", "?")] += units
+            all_rows.append(row)
         monthly[m] = total
         print(f"{m}: {total} total units")
 
@@ -126,6 +173,29 @@ def cmd_downloads(args):
     print("\n=== Top territories ===")
     for c, u in country_units.most_common(15):
         print(f"  {c}: {u}")
+
+    pulled_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    csv_path = OUT_DIR / f"downloads_{args.from_}_to_{args.to}_{pulled_at.replace(':', '')}.csv"
+    if all_rows:
+        with csv_path.open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(all_rows[0].keys()))
+            writer.writeheader()
+            writer.writerows(all_rows)
+        print(f"\nRaw rows saved to {csv_path}")
+    else:
+        print("\nNo rows for this app in the requested range — nothing to save.")
+
+    conn = _db()
+    for m, total in monthly.items():
+        conn.execute(
+            "INSERT INTO sales_snapshots (app_id, month, total_units, pulled_at) VALUES (?,?,?,?)",
+            (APP_ID, m, total, pulled_at),
+        )
+    conn.commit()
+    conn.close()
+    print(f"Monthly totals recorded to {DB_PATH} (sales_snapshots) — run `downloads` again later to build a real trend across audits.")
 
 
 def cmd_subscribers(args):
@@ -170,6 +240,30 @@ def cmd_subscribers(args):
     print("\n=== Proceeds by currency (not FX-converted — sum per currency) ===")
     for k, v in proceeds_by_currency.items():
         print(f"  {k}: {v:.2f}")
+
+    pulled_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    csv_path = OUT_DIR / f"subscribers_{args.from_}_to_{args.to}_{pulled_at.replace(':', '')}.csv"
+    if rows:
+        with csv_path.open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+            writer.writeheader()
+            writer.writerows(rows)
+        print(f"\nRaw events saved to {csv_path}")
+    else:
+        print("\nNo subscriber events for this app in the requested range — nothing to save.")
+
+    conn = _db()
+    conn.execute(
+        """INSERT INTO subscriber_snapshots
+           (app_id, from_date, to_date, total_events, distinct_subscribers, refunds, pulled_at)
+           VALUES (?,?,?,?,?,?,?)""",
+        (APP_ID or "?", args.from_, args.to, len(rows), len(subscriber_ids), len(refunds), pulled_at),
+    )
+    conn.commit()
+    conn.close()
+    print(f"Summary recorded to {DB_PATH} (subscriber_snapshots) — run `subscribers` again later to build a real trend across audits.")
 
 
 def main():

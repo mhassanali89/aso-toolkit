@@ -58,10 +58,22 @@ instead:
 |---|---|---|
 | **Keyword scoring** (popularity/difficulty/opportunity estimate) | ✅ | ✅ |
 | **Competitor research** (real apps ranking for a term, right now) | ✅ | ✅ |
+| **Rank tracking** (your app's real, measured search position — stored over time) | ✅ | ✅ |
+| **Share of voice** (you vs named competitors across a keyword set, right now) | ✅ | ✅ |
 | **Title/Subtitle/Keywords validation** (limits, duplication) | ✅ | ✅ |
 | **Audit against *your app's* actual live metadata** | — | ✅ |
 | **Real download/subscription history**, back to launch | — | ✅ |
 | **Setup required** | `pip install requests` | Above, plus an API key with access to Sales and Analytics reporting |
+
+**On "real, measured" above:** Apple exposes no per-keyword ranking API to
+anyone — not to this toolkit, not to Sensor Tower, AppTweak, Mobile Action,
+or any paid competitor. What they all actually do (and what `rank-track`/
+`share-of-voice` now do here) is search the App Store the same way a user
+would and record where an app lands. It's real, current data, not a guess —
+with one caveat every tool in this category shares: Apple personalizes live
+search per signed-in user/device, so a single check can drift slightly from
+what one specific person sees. `rank-history` exists to average that out
+over repeated checks.
 
 Why ask for App Store Connect access at all, if the left column already
 works? Accuracy. The no-credentials tier tells you about the market — what
@@ -155,7 +167,7 @@ export ASC_VENDOR_NUMBER=12345678                              # Reports -> Sale
 
 | File | Purpose | Needs App Store Connect? |
 |---|---|---|
-| `scripts/keyword_research.py` | Keyword scoring, competitor lookup, and local Title/Subtitle/Keywords validation — all via Apple's public iTunes Search API plus local logic. | No |
+| `scripts/keyword_research.py` | Keyword scoring, real rank tracking + history, competitor lookup, share-of-voice, app lookup by ID/URL, and local Title/Subtitle/Keywords validation — all via Apple's public iTunes Search/Lookup APIs plus local logic. Cached (SQLite) with retry/backoff. | No |
 | `scripts/asc_client.py` | Shared JWT auth + a thin API wrapper. Everything below imports this. | — |
 | `scripts/pull_asc_analytics.py` | Impressions / product page views / conversion. **Forward-only — no historical backfill**, see script docstring. | Yes |
 | `scripts/pull_asc_sales.py` | Real download and subscription/revenue history, back to app launch. | Yes |

@@ -173,7 +173,9 @@ Competitors are evidence of market language, not templates to copy.
 
 Use `scripts/keyword_research.py competitors "<term>" --country <cc>` to pull
 real, current apps ranking for a candidate search term — this needs no App
-Store Connect credentials, just public Apple data.
+Store Connect credentials, just public Apple data. Each result now includes
+the app's numeric ID, so you can feed the strongest competitors straight into
+`share-of-voice` (see A4) without a separate lookup step.
 
 ---
 
@@ -230,6 +232,16 @@ useful for narrowing a large candidate list down to realistic ones, not a
 real Apple performance number. Never present this output as if it were
 data about how the app itself is performing — it isn't; it's about the
 market the app would be competing in.
+
+Once the app has actually shipped with a candidate keyword set (even a beta
+or soft-launch build), stop relying on the estimate alone.
+`scripts/keyword_research.py rank-track <app-id-or-url> "term1,term2,..."`
+measures the app's real, current position in Apple's public search results
+for each term — not an estimate, a direct measurement, with the
+personalization caveat covered in "Important App Store Connect Analytics
+limitation" below. Run it more than once over time (`rank-history` reads
+the stored trend back) before treating any single snapshot as conclusive —
+one check can be noisy, a trend is evidence.
 
 ---
 
@@ -350,7 +362,15 @@ Potential evidence includes:
 
 Understand the limitations of Apple's APIs.
 
-Do not claim that Apple provides per-keyword organic ranking or keyword impression data if it does not.
+Do not claim that Apple *provides* per-keyword organic ranking or keyword
+impression data — it does not, to anyone, through any channel. That is
+different from `scripts/keyword_research.py rank-track`, which *measures*
+the app's real current search position for a keyword by searching for it,
+the same mechanism every paid rank tracker uses. State the distinction
+plainly when using it: this is a direct measurement this toolkit made
+right now, not a number Apple handed over, and it carries the
+personalization caveat noted above — treat a `rank-history` trend as
+stronger evidence than any single `rank-track` snapshot.
 
 If external ASO tooling provides:
 
@@ -593,12 +613,16 @@ But it must also be willing to make substantial changes when evidence justifies 
 
 When deciding whether to change an existing field, use this order of evidence:
 
-1. Actual first-party App Store performance
-2. Actual keyword/ranking data from a connected ASO source
-3. Competitor/category evidence
-4. Search-demand signals
+1. Actual first-party App Store performance (downloads, conversion, impressions where available)
+2. This app's own `rank-history` trend — a real, directly-measured search-position trend for its current keywords, built from repeated `rank-track` runs
+3. Competitor/category evidence — including `share-of-voice` against named competitors, not just a generic search
+4. Search-demand signals (`score` estimates)
 5. Product/search-intent reasoning
 6. Generic ASO best practices
+
+A single `rank-track` snapshot with no history behind it sits closer to tier
+4 than tier 2 — it's real, but noisy. Don't let one measurement carry more
+weight than it can support; that's what `rank-history` is for.
 
 Do not reverse this hierarchy.
 
@@ -826,10 +850,15 @@ The final responsibility is:
 # Scripts this skill uses
 
 No App Store Connect credentials needed — public Apple data + local logic:
-- `scripts/keyword_research.py` — `score` (popularity/difficulty/opportunity
-  estimates from iTunes Search), `competitors` (real apps currently ranking
-  for a term), `validate` (character limits + cross-field word-stem
-  duplication, no network call at all).
+- `scripts/keyword_research.py`:
+  - `score` — popularity/difficulty/opportunity estimates from iTunes Search (estimate).
+  - `competitors` — real apps currently ranking for a term, now with each app's numeric ID.
+  - `lookup` — an app's public listing (name/developer/category/rating/price) from its numeric ID or App Store URL. Never the Keywords field — no API exposes that for any app.
+  - `rank-track` — the app's real, measured search position for a keyword set, right now; stores a timestamped snapshot locally.
+  - `rank-history` — reads back stored `rank-track` snapshots to show a trend.
+  - `share-of-voice` — the app vs named competitors across a keyword set, right now, plus a visibility score.
+  - `validate` — character limits + cross-field word-stem duplication, no network call at all.
+  - All network calls are cached locally (SQLite, 6h TTL) and retried with backoff.
 
 Requires an App Store Connect API key with **Sales and Analytics reporting
 access** (read-only — pulls data, never writes):
@@ -847,3 +876,35 @@ In the companion repo (the write step, kept separate on purpose):
   before/after diff and confirmation.
 
 See `scripts/README.md` for setup and environment variables.
+
+---
+
+# Known gaps — documented, not built
+
+Listed here on purpose: claiming a capability works without having tested
+it against the real thing is exactly the failure mode this skill exists to
+prevent, applied to this toolkit's own code, not just to what it tells a
+user about their app.
+
+**Apple Search Ads keyword popularity.** Apple *does* expose one piece of
+real, first-party keyword popularity data (1-100 scale) — but only through
+the Apple Search Ads Campaign Management API, a separate OAuth2 credential
+(private-key JWT, distinct audience from App Store Connect) tied to a
+Search Ads account, typically requiring an active or historical campaign to
+return results for a keyword. Wiring this in would upgrade `score`'s
+Popularity number from a heuristic estimate to real Apple data for anyone
+who connects it. It is not built here because it cannot be tested without
+a live Search Ads account with campaign history, and shipping untested auth
+code under an ASO tool's own quality bar is the wrong tradeoff. If you have
+Search Ads access and want this, it follows the same pattern as
+`asc_client.py` — different audience claim, different base URL
+(`api.searchads.apple.com`), same JWT-signing shape — and should ship with
+its own test pass against your real account before being trusted.
+
+**Rank-track/share-of-voice precision.** Both measure the *public,
+unauthenticated* App Store search endpoint. Apple's real in-app search
+results are personalized per signed-in user/device/App Store version.
+Commercial rank trackers reduce (never eliminate) this by checking from
+many device/IP profiles per country; this toolkit checks from one. Treat
+`rank-history` trends, not single snapshots, as evidence — and treat even a
+trend as directionally reliable, not exact-to-the-position reliable.
