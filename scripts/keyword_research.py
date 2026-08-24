@@ -45,6 +45,12 @@ Usage:
     python3 keyword_research.py rank-history <your-app-id-or-url> --term "voice notes"
     python3 keyword_research.py share-of-voice --apps "Us:<id>,Rival:<id>" --keywords "voice notes,transcription"
     python3 keyword_research.py validate --title "..." --subtitle "..." --keywords "..."
+
+iOS is the default everywhere. Pass --platform macos to run any of
+score/competitors/rank-track/rank-history/share-of-voice against the Mac
+App Store catalog instead — a genuinely separate catalog and result set
+from iOS (App Store Connect stores Keywords per-platform too: Mac and iOS
+versions of the same app have entirely independent Keywords fields).
 """
 
 from __future__ import annotations
@@ -77,6 +83,13 @@ CACHE_TTL_SECONDS = 6 * 3600
 LIMITS = {"title": 30, "subtitle": 30, "keywords": 100}
 DEFAULT_DB_PATH = Path(__file__).parent / "aso_data.db"
 APP_STORE_URL_RE = re.compile(r"id(\d+)")
+
+# iOS and Mac are genuinely separate catalogs on Apple's public search API —
+# different entity value, different apps, different competitive landscape.
+# Keywords (and rank) are stored per-platform on App Store Connect's side
+# too (appStoreVersionLocalizations is tied to one platform's appStoreVersion),
+# so research needs to match that split, not reuse iOS results for Mac.
+PLATFORM_ENTITY = {"ios": "software", "macos": "macSoftware"}
 
 
 # --------------------------------------------------------------------------
@@ -127,11 +140,18 @@ def _db(db_path=None) -> sqlite3.Connection:
             app_id TEXT NOT NULL,
             term TEXT NOT NULL,
             country TEXT NOT NULL,
+            platform TEXT NOT NULL DEFAULT 'ios',
             rank INTEGER,
             out_of INTEGER NOT NULL,
             checked_at TEXT NOT NULL
         )"""
     )
+    # Older databases won't have the platform column yet — add it rather
+    # than forcing a fresh db (existing history stays, defaults to 'ios',
+    # which is accurate for every row that predates Mac support).
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(rank_history)")}
+    if "platform" not in cols:
+        conn.execute("ALTER TABLE rank_history ADD COLUMN platform TEXT NOT NULL DEFAULT 'ios'")
     conn.commit()
     return conn
 
@@ -141,9 +161,12 @@ def _cache_key(**kw) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def itunes_search(term: str, country: str = "us", limit: int = 50, use_cache: bool = True, db_path=None) -> list:
+def itunes_search(term: str, country: str = "us", limit: int = 50, use_cache: bool = True, db_path=None,
+                   platform: str = "ios") -> list:
+    if platform not in PLATFORM_ENTITY:
+        raise ValueError(f"Unknown platform {platform!r} — expected one of {list(PLATFORM_ENTITY)}")
     limit = min(limit, MAX_SEARCH_RESULTS)
-    key = _cache_key(kind="search", term=term, country=country, limit=limit)
+    key = _cache_key(kind="search", term=term, country=country, limit=limit, platform=platform)
 
     conn = _db(db_path) if use_cache else None
     if conn:
@@ -152,7 +175,7 @@ def itunes_search(term: str, country: str = "us", limit: int = 50, use_cache: bo
             conn.close()
             return json.loads(row[0])
 
-    body = _request_with_retry(ITUNES_SEARCH_URL, {"term": term, "country": country, "entity": "software", "limit": limit})
+    body = _request_with_retry(ITUNES_SEARCH_URL, {"term": term, "country": country, "entity": PLATFORM_ENTITY[platform], "limit": limit})
     results = body.get("results", [])
 
     if conn:
@@ -201,7 +224,7 @@ def _scale(value, low, high):
     return max(1, min(100, round(pct * 100)))
 
 
-def score_keyword(term: str, country: str = "us", use_cache: bool = True, db_path=None) -> dict:
+def score_keyword(term: str, country: str = "us", use_cache: bool = True, db_path=None, platform: str = "ios") -> dict:
     """
     Independent scoring heuristic (not a port of any third-party tool):
 
@@ -217,8 +240,13 @@ def score_keyword(term: str, country: str = "us", use_cache: bool = True, db_pat
 
     Opportunity: popularity weighted down by difficulty — same combinator
     concept common across ASO tools, independently computed here.
+
+    Same formula for iOS and macOS — checked with real data first (see
+    keyword_research.py's git history / SKILL.md) that Mac catalog match
+    density for common terms is comparable to iOS, not systematically
+    smaller, so no separate calibration was warranted.
     """
-    results = itunes_search(term, country=country, limit=50, use_cache=use_cache, db_path=db_path)
+    results = itunes_search(term, country=country, limit=50, use_cache=use_cache, db_path=db_path, platform=platform)
     result_count = len(results)
 
     top10 = results[:10]
@@ -257,6 +285,7 @@ def score_keyword(term: str, country: str = "us", use_cache: bool = True, db_pat
     return {
         "term": term,
         "country": country,
+        "platform": platform,
         "result_count": result_count,
         "popularity": popularity,
         "difficulty": difficulty,
@@ -265,18 +294,18 @@ def score_keyword(term: str, country: str = "us", use_cache: bool = True, db_pat
     }
 
 
-def score_keywords_batch(terms: list, country: str = "us", use_cache: bool = True, db_path=None) -> list:
+def score_keywords_batch(terms: list, country: str = "us", use_cache: bool = True, db_path=None, platform: str = "ios") -> list:
     scored = []
     for i, term in enumerate(terms):
         if i > 0:
             time.sleep(REQUEST_DELAY_SECONDS)
-        scored.append(score_keyword(term.strip(), country=country, use_cache=use_cache, db_path=db_path))
+        scored.append(score_keyword(term.strip(), country=country, use_cache=use_cache, db_path=db_path, platform=platform))
     scored.sort(key=lambda s: s["opportunity"], reverse=True)
     return scored
 
 
-def get_competitors(term: str, country: str = "us", limit: int = 10, use_cache: bool = True, db_path=None) -> list:
-    results = itunes_search(term, country=country, limit=limit, use_cache=use_cache, db_path=db_path)
+def get_competitors(term: str, country: str = "us", limit: int = 10, use_cache: bool = True, db_path=None, platform: str = "ios") -> list:
+    results = itunes_search(term, country=country, limit=limit, use_cache=use_cache, db_path=db_path, platform=platform)
     return [
         {
             "id": a.get("trackId"),
@@ -298,10 +327,10 @@ def get_competitors(term: str, country: str = "us", limit: int = 10, use_cache: 
 
 
 def find_app_rank(term: str, app_id, country: str = "us", max_results: int = MAX_SEARCH_RESULTS,
-                   use_cache: bool = False, db_path=None):
+                   use_cache: bool = False, db_path=None, platform: str = "ios"):
     """Return (rank, out_of) — rank is 1-indexed position in the public
     search results, or None if the app isn't in the top `max_results`."""
-    results = itunes_search(term, country=country, limit=max_results, use_cache=use_cache, db_path=db_path)
+    results = itunes_search(term, country=country, limit=max_results, use_cache=use_cache, db_path=db_path, platform=platform)
     for i, a in enumerate(results, start=1):
         if str(a.get("trackId")) == str(app_id):
             return i, len(results)
@@ -309,32 +338,35 @@ def find_app_rank(term: str, app_id, country: str = "us", max_results: int = MAX
 
 
 def track_ranks(app_id, terms: list, country: str = "us", record: bool = True,
-                 use_cache: bool = False, db_path=None) -> list:
+                 use_cache: bool = False, db_path=None, platform: str = "ios") -> list:
     rows = []
     checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     for i, term in enumerate(terms):
         if i > 0:
             time.sleep(REQUEST_DELAY_SECONDS)
-        rank, out_of = find_app_rank(term, app_id, country=country, use_cache=use_cache, db_path=db_path)
+        rank, out_of = find_app_rank(term, app_id, country=country, use_cache=use_cache, db_path=db_path, platform=platform)
         rows.append({"term": term, "rank": rank, "out_of": out_of})
         if record:
             conn = _db(db_path)
             conn.execute(
-                "INSERT INTO rank_history (app_id, term, country, rank, out_of, checked_at) VALUES (?,?,?,?,?,?)",
-                (str(app_id), term, country, rank, out_of, checked_at),
+                "INSERT INTO rank_history (app_id, term, country, platform, rank, out_of, checked_at) VALUES (?,?,?,?,?,?,?)",
+                (str(app_id), term, country, platform, rank, out_of, checked_at),
             )
             conn.commit()
             conn.close()
     return rows
 
 
-def rank_history_for(app_id, term: str = None, limit: int = 30, db_path=None) -> list:
+def rank_history_for(app_id, term: str = None, limit: int = 30, db_path=None, platform: str = None) -> list:
     conn = _db(db_path)
-    q = "SELECT term, country, rank, out_of, checked_at FROM rank_history WHERE app_id=?"
+    q = "SELECT term, country, platform, rank, out_of, checked_at FROM rank_history WHERE app_id=?"
     params = [str(app_id)]
     if term:
         q += " AND term=?"
         params.append(term)
+    if platform:
+        q += " AND platform=?"
+        params.append(platform)
     q += " ORDER BY checked_at DESC LIMIT ?"
     params.append(limit)
     rows = conn.execute(q, params).fetchall()
@@ -343,7 +375,7 @@ def rank_history_for(app_id, term: str = None, limit: int = 30, db_path=None) ->
 
 
 def share_of_voice(apps: list, terms: list, country: str = "us", max_results: int = 100,
-                    use_cache: bool = False, db_path=None):
+                    use_cache: bool = False, db_path=None, platform: str = "ios"):
     """apps: list of (label, app_id) tuples.
 
     Direct-measured search position for each app across each term, right
@@ -356,7 +388,7 @@ def share_of_voice(apps: list, terms: list, country: str = "us", max_results: in
     for i, term in enumerate(terms):
         if i > 0:
             time.sleep(REQUEST_DELAY_SECONDS)
-        results = itunes_search(term, country=country, limit=max_results, use_cache=use_cache, db_path=db_path)
+        results = itunes_search(term, country=country, limit=max_results, use_cache=use_cache, db_path=db_path, platform=platform)
         pos_by_id = {str(a.get("trackId")): idx for idx, a in enumerate(results, start=1)}
         for label, app_id in apps:
             matrix[label][term] = pos_by_id.get(str(app_id))
@@ -407,12 +439,14 @@ def main():
     s = sub.add_parser("score", help="Score one or more comma-separated keywords (estimate)")
     s.add_argument("terms", help="Comma-separated keyword(s)")
     s.add_argument("--country", default="us")
+    s.add_argument("--platform", default="ios", choices=list(PLATFORM_ENTITY))
     s.add_argument("--no-cache", action="store_true")
     s.add_argument("--db", default=None)
 
     c = sub.add_parser("competitors", help="List apps currently ranking for a search term")
     c.add_argument("term")
     c.add_argument("--country", default="us")
+    c.add_argument("--platform", default="ios", choices=list(PLATFORM_ENTITY))
     c.add_argument("--limit", type=int, default=10)
     c.add_argument("--no-cache", action="store_true")
     c.add_argument("--db", default=None)
@@ -425,12 +459,14 @@ def main():
     rt.add_argument("app", help="Your app's numeric ID or App Store URL")
     rt.add_argument("keywords", help="Comma-separated keyword(s) to check")
     rt.add_argument("--country", default="us")
+    rt.add_argument("--platform", default="ios", choices=list(PLATFORM_ENTITY))
     rt.add_argument("--no-record", action="store_true", help="Don't persist this snapshot to the local history DB")
     rt.add_argument("--db", default=None)
 
     rh = sub.add_parser("rank-history", help="Show stored rank-track snapshots for an app over time")
     rh.add_argument("app", help="Your app's numeric ID or App Store URL")
     rh.add_argument("--term", default=None, help="Filter to one keyword")
+    rh.add_argument("--platform", default=None, choices=list(PLATFORM_ENTITY), help="Filter to one platform (default: show all)")
     rh.add_argument("--limit", type=int, default=30)
     rh.add_argument("--db", default=None)
 
@@ -438,6 +474,7 @@ def main():
     sov.add_argument("--apps", required=True, help="label:app_id_or_url,label:app_id_or_url,...")
     sov.add_argument("--keywords", required=True, help="Comma-separated keyword(s)")
     sov.add_argument("--country", default="us")
+    sov.add_argument("--platform", default="ios", choices=list(PLATFORM_ENTITY))
     sov.add_argument("--db", default=None)
 
     v = sub.add_parser("validate", help="Check Title/Subtitle/Keywords limits and duplication (no network call)")
@@ -449,7 +486,7 @@ def main():
 
     if args.cmd == "score":
         terms = [t for t in args.terms.split(",") if t.strip()]
-        results = score_keywords_batch(terms, country=args.country, use_cache=not args.no_cache, db_path=args.db)
+        results = score_keywords_batch(terms, country=args.country, use_cache=not args.no_cache, db_path=args.db, platform=args.platform)
         print(f"{'term':30s} {'pop':>4s} {'diff':>4s} {'opp':>4s}  classification")
         for r in results:
             print(f"{r['term'][:30]:30s} {r['popularity']:4d} {r['difficulty']:4d} {r['opportunity']:4d}  {r['classification']}")
@@ -457,7 +494,7 @@ def main():
         print(" Search data, not real Apple performance numbers for your app.)")
 
     elif args.cmd == "competitors":
-        for a in get_competitors(args.term, country=args.country, limit=args.limit, use_cache=not args.no_cache, db_path=args.db):
+        for a in get_competitors(args.term, country=args.country, limit=args.limit, use_cache=not args.no_cache, db_path=args.db, platform=args.platform):
             rating = f"{a['rating']}★ ({a['ratingCount']:,})" if a["rating"] else "no ratings"
             print(f"- [id {a['id']}] {a['name']} — {a['developer']} — {rating} — {a['genre']}")
 
@@ -480,7 +517,7 @@ def main():
     elif args.cmd == "rank-track":
         app_id = resolve_app_id(args.app)
         terms = [t.strip() for t in args.keywords.split(",") if t.strip()]
-        rows = track_ranks(app_id, terms, country=args.country, record=not args.no_record, db_path=args.db)
+        rows = track_ranks(app_id, terms, country=args.country, record=not args.no_record, db_path=args.db, platform=args.platform)
         print(f"{'keyword':30s} {'rank':>14s}  out of")
         for r in rows:
             rank_str = str(r["rank"]) if r["rank"] else f"not in top {r['out_of']}"
@@ -493,13 +530,13 @@ def main():
 
     elif args.cmd == "rank-history":
         app_id = resolve_app_id(args.app)
-        rows = rank_history_for(app_id, term=args.term, limit=args.limit, db_path=args.db)
+        rows = rank_history_for(app_id, term=args.term, limit=args.limit, db_path=args.db, platform=args.platform)
         if not rows:
             sys.exit("No history yet for this app — run `rank-track` first (more than once, to see a trend).")
-        print(f"{'checked_at':20s} {'term':25s} {'country':7s} {'rank':>6s}  out of")
-        for term, country, rank, out_of, checked_at in reversed(rows):
+        print(f"{'checked_at':20s} {'term':25s} {'country':7s} {'platform':8s} {'rank':>6s}  out of")
+        for term, country, platform, rank, out_of, checked_at in reversed(rows):
             rank_str = str(rank) if rank else "—"
-            print(f"{checked_at:20s} {term[:25]:25s} {country:7s} {rank_str:>6s}  {out_of}")
+            print(f"{checked_at:20s} {term[:25]:25s} {country:7s} {platform:8s} {rank_str:>6s}  {out_of}")
 
     elif args.cmd == "share-of-voice":
         apps = []
@@ -509,7 +546,7 @@ def main():
                 sys.exit(f"--apps entries must be label:id_or_url, got: {pair!r}")
             apps.append((label.strip(), resolve_app_id(ident.strip())))
         terms = [t.strip() for t in args.keywords.split(",") if t.strip()]
-        matrix, scores = share_of_voice(apps, terms, country=args.country, db_path=args.db)
+        matrix, scores = share_of_voice(apps, terms, country=args.country, db_path=args.db, platform=args.platform)
 
         col_w = max(10, max(len(label) for label, _ in apps) + 2)
         header = f"{'keyword':28s}" + "".join(f"{label:>{col_w}s}" for label, _ in apps)

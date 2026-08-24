@@ -67,6 +67,36 @@ class TestResolveAppId(unittest.TestCase):
             kr.resolve_app_id("not-a-url-or-id")
 
 
+class TestPlatform(unittest.TestCase):
+    def test_ios_uses_software_entity(self):
+        with patch("keyword_research._request_with_retry") as mock_req:
+            mock_req.return_value = {"results": []}
+            kr.itunes_search("term", use_cache=False, platform="ios")
+            self.assertEqual(mock_req.call_args[0][1]["entity"], "software")
+
+    def test_macos_uses_macsoftware_entity(self):
+        with patch("keyword_research._request_with_retry") as mock_req:
+            mock_req.return_value = {"results": []}
+            kr.itunes_search("term", use_cache=False, platform="macos")
+            self.assertEqual(mock_req.call_args[0][1]["entity"], "macSoftware")
+
+    def test_unknown_platform_rejected(self):
+        with self.assertRaises(ValueError):
+            kr.itunes_search("term", use_cache=False, platform="tvos")
+
+    def test_rank_history_records_platform(self):
+        with tempfile.TemporaryDirectory() as d:
+            db_path = Path(d) / "test.db"
+            with patch("keyword_research.itunes_search") as mock_search, \
+                 patch("keyword_research.time.sleep"):
+                mock_search.return_value = [{"trackId": 42}]
+                kr.track_ranks(42, ["term1"], record=True, db_path=str(db_path), platform="macos")
+            rows = kr.rank_history_for(42, db_path=str(db_path), platform="macos")
+            self.assertEqual(len(rows), 1)
+            ios_rows = kr.rank_history_for(42, db_path=str(db_path), platform="ios")
+            self.assertEqual(len(ios_rows), 0)
+
+
 class TestFindAppRank(unittest.TestCase):
     @patch("keyword_research.itunes_search")
     def test_finds_position(self, mock_search):
