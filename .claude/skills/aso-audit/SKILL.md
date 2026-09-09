@@ -233,6 +233,30 @@ real Apple performance number. Never present this output as if it were
 data about how the app itself is performing — it isn't; it's about the
 market the app would be competing in.
 
+**A good score is not sufficient on its own — read who's actually there.**
+The score is computed purely from result-set size and rating counts; it has
+no idea what those apps *are*. A term can score well because it's dominated
+by a completely different industry that happens to share the word — real
+examples hit while building this skill: `renter` scored decently but every
+top result was a real-estate/rental-management app (Zillow, Realtor.com);
+`trending` scored well but surfaced Spotify, Threads, and TradingView, not
+a single design app. Category alone does not catch this either — an
+icon/widget-theme app and a home-design app can both be filed under
+"Graphics & Design." `score`'s output now always prints the top few actual
+competitor names and categories under each term for exactly this reason —
+read that line for every term, every time, not just the number. A term
+whose top results aren't recognizably in the app's own business is not a
+match, no matter how high it scores. This is not an optional deeper-dive
+step for suspicious-looking terms — treat every score as incomplete until
+the names have been read, including the ones that look obviously fine.
+
+Also check the **bare word**, not a qualified phrase. The Keywords field
+holds single comma-separated tokens, and Apple's search behavior on the
+bare token can differ meaningfully from a 2-3 word phrase built around it —
+checking `"balcony design"` and shipping `balcony` are not the same
+validation. Always run `competitors`/`score` on the exact string that will
+sit in the field.
+
 Once the app has actually shipped with a candidate keyword set (even a beta
 or soft-launch build), stop relying on the estimate alone.
 `scripts/keyword_research.py rank-track <app-id-or-url> "term1,term2,..."`

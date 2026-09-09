@@ -245,6 +245,22 @@ def score_keyword(term: str, country: str = "us", use_cache: bool = True, db_pat
     keyword_research.py's git history / SKILL.md) that Mac catalog match
     density for common terms is comparable to iOS, not systematically
     smaller, so no separate calibration was warranted.
+
+    A real trap this scoring formula CANNOT see: intent mismatch. Popularity
+    and difficulty are both computed purely from result-set size and rating
+    counts — a term dominated by a completely different industry (e.g.
+    "renter" surfacing Zillow/Realtor.com instead of design apps, or
+    "decorator" surfacing icon/widget-theme apps instead of interior decor)
+    can still score well, because those apps are real, popular, and
+    Apple-categorized right alongside genuine competitors — category alone
+    doesn't separate them (icon-widget apps and home-design apps are BOTH
+    "Graphics & Design", for instance). There is no reliable way to detect
+    this from numbers alone, so this function always returns the top
+    competitor names too (see `top_competitors` below) — read them before
+    trusting the score. A term whose top results aren't recognizably in
+    your own product's business, regardless of how good the number looks,
+    is not a match. This isn't an edge case to remember to check sometimes;
+    treat every score as incomplete until you've read the names.
     """
     results = itunes_search(term, country=country, limit=50, use_cache=use_cache, db_path=db_path, platform=platform)
     result_count = len(results)
@@ -257,6 +273,11 @@ def score_keyword(term: str, country: str = "us", use_cache: bool = True, db_pat
     else:
         avg_rating_count = 0
         title_match_ratio = 0
+
+    top_competitors = [
+        {"name": a.get("trackName"), "genre": a.get("primaryGenreName"), "ratingCount": a.get("userRatingCount", 0) or 0}
+        for a in top10[:5]
+    ]
 
     # Popularity: more matching apps -> more assumed demand. Scaled
     # generously since result counts vary hugely by term.
@@ -291,6 +312,7 @@ def score_keyword(term: str, country: str = "us", use_cache: bool = True, db_pat
         "difficulty": difficulty,
         "opportunity": opportunity,
         "classification": classification,
+        "top_competitors": top_competitors,
     }
 
 
@@ -490,8 +512,19 @@ def main():
         print(f"{'term':30s} {'pop':>4s} {'diff':>4s} {'opp':>4s}  classification")
         for r in results:
             print(f"{r['term'][:30]:30s} {r['popularity']:4d} {r['difficulty']:4d} {r['opportunity']:4d}  {r['classification']}")
+            names = r.get("top_competitors") or []
+            if names:
+                shown = ", ".join(f"{c['name']} [{c['genre']}]" for c in names)
+                print(f"{'':30s}   who's actually there: {shown}")
+            else:
+                print(f"{'':30s}   who's actually there: (no results)")
         print("\n(Popularity/Difficulty/Opportunity are estimates from public iTunes")
         print(" Search data, not real Apple performance numbers for your app.)")
+        print("(\"who's actually there\" is real, not estimated — the top apps this term")
+        print(" surfaces right now. A good score means nothing if these aren't in your")
+        print(" business — see the score_keyword() docstring. Judge every term by this")
+        print(" line, not by the number alone; a matching category is not enough, e.g.")
+        print(" icon/widget-theme apps and home-design apps are both \"Graphics & Design\".)")
 
     elif args.cmd == "competitors":
         for a in get_competitors(args.term, country=args.country, limit=args.limit, use_cache=not args.no_cache, db_path=args.db, platform=args.platform):
