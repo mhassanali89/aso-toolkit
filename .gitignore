@@ -18,3 +18,6 @@ venv/
 
 # macOS
 .DS_Store
+
+# Local backups — never commit
+backups/
