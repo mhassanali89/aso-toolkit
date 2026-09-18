@@ -114,10 +114,31 @@ ask for it.
 # Monthly download/unit history
 python3 pull_asc_sales.py downloads --from 2025-08 --to 2026-07
 
+# Daily resolution — needed to see the effect of a specific release date,
+# not just a monthly total
+python3 pull_asc_sales.py downloads --from 2026-07-01 --to 2026-08-28 --freq DAILY
+
 # Daily subscription events (trial starts, conversions, renewals, refunds)
 # — slow: Apple only exposes this report one day at a time, no batching.
 python3 pull_asc_sales.py subscribers --from 2025-08-13 --to 2026-08-13
+
+# Did a release actually change the install rate, or is "downloads look
+# down since the update" just noise at this app's volume? Pulls N days of
+# DAILY new-install counts on each side of --release-date and runs an exact
+# binomial test on the rate change — answers with a p-value, not a guess.
+# Find the real release date from the 7F update-redownload spike in
+# `downloads --freq DAILY` (Apple doesn't expose "went live" dates directly).
+python3 pull_asc_sales.py compare --release-date 2026-09-13
 ```
+
+**Gotcha we hit for real:** Apple's "no report for this date" 404 is ambiguous — it
+can mean a confirmed zero, or that the period (this month, today, sometimes
+yesterday) simply hasn't been finalized yet, or it can be a transient error (we've
+hit bare 500s mid-range). This script never coerces the last two into a fabricated
+"0 downloads": periods still in progress are skipped and reported, not recorded, and
+any other non-200 raises instead of silently returning zero. If you see period(s)
+listed under "unknown/unavailable data" in the output, that's real — don't treat it
+as zero and don't write it into a trend by hand.
 
 **Gotcha we hit for real:** subscription/IAP revenue does **not** show up in the
 `SALES`/`SUMMARY` report at all — only base-app unit downloads do. Querying that
