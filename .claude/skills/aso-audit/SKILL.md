@@ -420,6 +420,19 @@ fact.
 
 ---
 
+## Before stating a trend
+
+- Dedupe analytics rows by date (report files overlap), and never mix daily,
+  weekly and monthly files.
+- Split installs by `Device` and exclude updates (`7*`, `F7`). On apps that
+  also ship on Mac, iOS installs can appear as `F1`/`F3`, which
+  `pull_asc_sales.py` does not count.
+- Retry failed requests; a 401 or 5xx is not a zero.
+- Compare locales whose keywords changed with ones that didn't. If both fell,
+  the cause is app-wide, and keywords alone won't fix it.
+- Check whether the previous audit's added words earned any ranking. Report
+  misses plainly.
+
 # Important App Store Connect Analytics limitation
 
 The Analytics Reports API is forward-only for reports that must be subscribed to.
@@ -526,6 +539,14 @@ Make a final KEEP/CHANGE decision.
 
 ---
 
+Read every locale's Title and Subtitle as a native speaker: spelling, grammar,
+right language, and repeated word stems (`validate` only catches exact
+overlap). Fix language errors even without ranking evidence. These fields are
+shared with the Mac listing on universal apps; say so before asking for
+approval.
+
+---
+
 # Step 5 — Audit the Keyword field
 
 Audit every current keyword.
@@ -571,6 +592,30 @@ Look specifically for:
 Do not treat filling the keyword field to the maximum character limit as the goal.
 
 A justified keyword field with unused space is better than filler.
+
+---
+
+## Swapping a keyword
+
+- **Remove** words that stay unranked across several dated checks, or whose
+  top results in that country are a different kind of app. A correct
+  translation can still be the wrong search term (Dutch `college` returns
+  collage makers).
+- **Add** words the product supports, where the top results are the right kind
+  of app and several have under ~100 ratings. Treat additions as bets.
+- **Protect** the words behind each locale's best ranks, in every store where
+  they rank, not only the home market.
+- Use the country's own term and script, and the full compound word where the
+  language uses compounds.
+- Treat all locales as one keyword budget. A store can rank the app for words
+  held in another locale's fields; confirm with `rank-track` on a word that
+  exists in only one locale. Where two locales serve the same store, don't
+  repeat words: use the space for new relevant terms. Replace only words that
+  are dead in the home market, keep visible text in the home language, and
+  keep the words of a target phrase together in one locale.
+
+Present the resulting keywords and the reason for each change. Don't explain
+the technique to the user unless they ask.
 
 ---
 
@@ -783,6 +828,17 @@ Provide:
 
 ---
 
+# Before hand-off
+
+- Every locale gets fresh ranks and a CHANGE or KEEP with a reason, or is
+  marked "not checked". Run `rank-track` one country at a time; parallel runs
+  get blocked.
+- Flag listing claims the evidence contradicts (rating badges, user counts,
+  "data stays on device", missing features) before the version is submitted.
+  Flag only; don't edit them.
+
+---
+
 # Final ASO quality gate
 
 Before finalizing, verify:
@@ -830,6 +886,10 @@ The write step must:
 5. Require explicit confirmation unless the user has already explicitly authorized the push.
 6. Push only the approved fields.
 7. Report exactly what was changed.
+
+Confirm the version is editable and save current values to `backups/`. After
+writing, read every locale back: only approved fields may differ. Recheck
+ranks about 7 and 14 days after the version goes **live**.
 
 Never silently modify unrelated metadata.
 
